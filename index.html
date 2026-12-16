@@ -96,7 +96,7 @@ input[type=text]{width:100%;min-height:44px;background:#041a23;border:1px solid 
   </div>
   <div class="row" style="margin-top:20px"><button class="go" id="startBtn">Start</button></div>
   <p id="status"></p>
-  <p class="hint">Version 5</p>
+  <p class="hint">Version 6</p>
 </main>
 
 <div id="pr" aria-label="Teleprompter">
@@ -204,7 +204,7 @@ dict=SR?(()=>{
 
 /* ---------- prompter ---------- */
 const pr=$('pr'),stage=$('stage'),txt=$('txt');
-let tAvg=null,vel=0,heardAt=0,cur=null,y=0,playing=false,last=0,pxPerWord=1,wordEls=[],wordN=[],secs=[],target=null,wi=0,hudT=0,heard='';
+let heardAt=0,cur=null,playing=false,last=0,wordEls=[],wordN=[],secs=[],target=null,wi=0,hudT=0,heard='';
 const norm=w=>w.toLowerCase().replace(/[^a-z0-9']/g,'');
 function build(s){
   txt.textContent='';wordEls=[];wordN=[];secs=[];
@@ -222,37 +222,42 @@ function build(s){
   }
   layout();
 }
+let lines=[],pos=0,rate=0,est=2.5,samples=[];
 function layout(){
   txt.style.fontSize=S.fs+'px';txt.style.lineHeight=S.lh;
   txt.style.paddingLeft=txt.style.paddingRight=S.mg+'vw';
-  txt.style.paddingTop=(S.rl/100*innerHeight)+'px';
-  $('line').style.top=(S.rl/100*innerHeight+S.fs*S.lh*0.55)+'px';
+  const rlPx=S.rl/100*innerHeight;
+  txt.style.paddingTop=rlPx+'px';
+  $('line').style.top=(rlPx+S.fs*S.lh*0.55)+'px';
   pr.classList.toggle('mirror',S.mir);
-  const h=txt.scrollHeight-innerHeight;
-  pxPerWord=Math.max(1,(h)/Math.max(1,wordEls.length));
+  // one entry per visual line: its top and the index of its first word
+  lines=[];
+  for(let i=0;i<wordEls.length;i++){const t=wordEls[i].offsetTop-rlPx;if(!lines.length||Math.abs(t-lines[lines.length-1].top)>2)lines.push({top:t,first:i})}
+  const lh=S.fs*S.lh,N=wordEls.length,avg=N/Math.max(1,lines.length);
+  lines.forEach((l,k)=>{const n=lines[k+1];l.next=n?n.top:l.top+lh;l.end=n?n.first:N;
+    // a short line followed by a gap (paragraph end, heading) gets extra time so it glides instead of lurching
+    l.slow=Math.max(1,(0.6*avg*(l.next-l.top)/lh)/Math.max(1,l.end-l.first))});
   $('h_wpm').textContent=S.wpm+' wpm';
   draw();
 }
-function maxY(){return Math.max(0,txt.scrollHeight-innerHeight)}
-function draw(){y=Math.min(Math.max(0,y),maxY());stage.style.transform='translateY('+(-y)+'px)'+(S.mir?' scaleX(-1)':'')}
+function lineOf(p){let lo=0,hi=lines.length-1;while(lo<hi){const m=(lo+hi+1)>>1;if(lines[m].first<=p)lo=m;else hi=m-1}return lines[lo]}
+function yAt(p){if(!lines.length)return 0;const l=lineOf(p);return l.top+(l.next-l.top)*Math.min(1,Math.max(0,(p-l.first)/Math.max(1,l.end-l.first)))}
+function posAt(yy){if(!lines.length)return 0;let k=0;while(k<lines.length-1&&lines[k+1].top<=yy)k++;const l=lines[k];return l.first+(l.end-l.first)*Math.min(1,Math.max(0,(yy-l.top)/Math.max(1,l.next-l.top)))}
+function draw(){pos=Math.min(Math.max(0,pos),wordEls.length);stage.style.transform='translateY('+(-yAt(pos))+'px)'+(S.mir?' scaleX(-1)':'')}
+function moveBy(px){pos=posAt(yAt(pos)+px);wi=Math.floor(pos);samples=[];draw()}
 function tick(t){
   if(!pr.classList.contains('on'))return;
   const dt=last?Math.min(0.1,(t-last)/1000):0;last=t;
-  if(playing){
+  if(playing&&lines.length){
+    let want;
     if(S.voice&&dict){
-      // glide: speed follows how far behind/ahead the reading line is, never jumps
-      const base=S.wpm/60*pxPerWord, now=performance.now();
-      // steady scroll at your set speed while you talk; voice only nudges it gently (max +/-25%)
-      let want=0;
-      if(heardAt&&now-heardAt<2500){
-        let nudge=0;
-        if(target!=null){tAvg=tAvg==null?target:tAvg+(target-tAvg)*Math.min(1,dt*0.3);nudge=Math.max(-0.25,Math.min(0.25,(tAvg-y)/innerHeight))}
-        want=base*(1+nudge);
-      }
-      vel+=(want-vel)*Math.min(1,dt*1.2);
-      y+=Math.max(0,vel)*dt;
-    }
-    else{y+=S.wpm/60*pxPerWord*dt;if(y>=maxY())setPlay(false)}
+      // where you are (last matched word) vs where the screen is, in words
+      const now=performance.now(),err=(wi+1)-pos;
+      want=heardAt&&now-heardAt<2500?Math.min(est*2.5,Math.max(0,est+err*0.4)):0;
+      rate+=(want-rate)*Math.min(1,dt*1.5);
+    }else rate=S.wpm/60;
+    pos+=Math.max(0,rate)*dt/lineOf(pos).slow;
+    if(pos>=wordEls.length){pos=wordEls.length;setPlay(false)}
     draw();
   }
   requestAnimationFrame(tick);
@@ -279,7 +284,7 @@ function play(){
 }
 async function start(){
   const s=all().find(z=>z.id===S.sel);if(!s)return;
-  cur=s;pr.classList.add('on');build(s);y=0;wi=0;target=null;vel=0;tAvg=null;draw();
+  cur=s;pr.classList.add('on');build(s);pos=0;wi=0;rate=0;est=S.wpm/60;samples=[];draw();
   try{await document.documentElement.requestFullscreen({navigationUI:'hide'})}catch(e){}
   setTimeout(layout,300);
   awake(true);
@@ -297,33 +302,33 @@ pr.addEventListener('click',e=>{
   if(playing)setPlay(false);else play();
 });
 let touchY=null;
-pr.addEventListener('touchstart',e=>{if(!e.target.closest('#hud,#secs'))touchY=e.touches[0].clientY},{passive:true});
-pr.addEventListener('touchmove',e=>{if(touchY==null)return;const ny=e.touches[0].clientY;y+=touchY-ny;touchY=ny;draw();if(Math.abs(ny)>0)moved=true},{passive:true});
+let t0=0;pr.addEventListener('touchstart',e=>{if(!e.target.closest('#hud,#secs')){touchY=t0=e.touches[0].clientY;moved=false}},{passive:true});
+pr.addEventListener('touchmove',e=>{if(touchY==null)return;const ny=e.touches[0].clientY;moveBy(touchY-ny);touchY=ny;if(Math.abs(ny-t0)>10)moved=true},{passive:true});
 let moved=false;
 pr.addEventListener('touchend',e=>{if(moved){e.preventDefault();moved=false}touchY=null});
 $('startBtn').onclick=start;
 $('h_exit').onclick=exit;
-$('h_top').onclick=()=>{y=0;wi=0;target=null;draw()};
+$('h_top').onclick=()=>{pos=0;wi=0;samples=[];draw()};
 $('h_play').onclick=()=>{$('paused').textContent='Paused';playing?setPlay(false):play()};
 const bump=(k,d,lo,hi)=>{S[k]=Math.min(hi,Math.max(lo,S[k]+d));$(k).value=S[k];$('o_'+k).textContent=fmt[k](S[k]);save()};
-$('h_slow').onclick=()=>{bump('wpm',-5,80,240);layout()};
-$('h_fast').onclick=()=>{bump('wpm',5,80,240);layout()};
-const keepPos=f=>{const r=y/Math.max(1,maxY());f();layout();y=r*maxY();draw()};
+$('h_slow').onclick=()=>{bump('wpm',-5,80,240);est=S.wpm/60;layout()};
+$('h_fast').onclick=()=>{bump('wpm',5,80,240);est=S.wpm/60;layout()};
+const keepPos=f=>{f();layout()};
 $('h_small').onclick=()=>keepPos(()=>bump('fs',-4,28,120));
 $('h_big').onclick=()=>keepPos(()=>bump('fs',4,28,120));
 $('h_sec').onclick=()=>{
   const b=$('secs');if(b.style.display==='block'){b.style.display='none';return}
   b.textContent='';
   if(!secs.length){const p=document.createElement('p');p.className='hint';p.textContent='No sections. Start a line with ## to add one.';b.append(p)}
-  for(const s of secs){const x=document.createElement('button');x.textContent=s.name;x.onclick=()=>{y=s.el.offsetTop-S.rl/100*innerHeight;wi=s.wi;target=null;draw();b.style.display='none'};b.append(x)}
+  for(const s of secs){const x=document.createElement('button');x.textContent=s.name;x.onclick=()=>{pos=s.wi;wi=s.wi;samples=[];draw();b.style.display='none'};b.append(x)}
   b.style.display='block';
 };
 addEventListener('keydown',e=>{
   if(!pr.classList.contains('on'))return;
   const k=e.key;
   if(k===' '||k==='Enter'||k==='MediaPlayPause'){e.preventDefault();playing?setPlay(false):play()}
-  else if(k==='ArrowUp'||k==='PageUp'){e.preventDefault();y-=S.fs*S.lh*2;draw()}
-  else if(k==='ArrowDown'||k==='PageDown'){e.preventDefault();y+=S.fs*S.lh*2;draw()}
+  else if(k==='ArrowUp'||k==='PageUp'){e.preventDefault();moveBy(-S.fs*S.lh*2)}
+  else if(k==='ArrowDown'||k==='PageDown'){e.preventDefault();moveBy(S.fs*S.lh*2)}
   else if(k==='ArrowRight'){bump('wpm',5,80,240);layout()}
   else if(k==='ArrowLeft'){bump('wpm',-5,80,240);layout()}
   else if(k==='Escape')exit();
@@ -344,16 +349,20 @@ function listen(){
 }
 function follow(t){
   heardAt=performance.now();
-  const h=t.split(/\s+/).map(norm).filter(Boolean).slice(-4);if(!h.length)return;
+  // last 3 spoken words; find where at least 2 of them line up in the script, near where you are
+  const h=t.split(/\s+/).map(norm).filter(Boolean).slice(-3);if(h.length<2)return;
   let best=-1,score=0;
-  const lo=Math.max(0,wi-3),hi=Math.min(wordN.length-1,wi+30);
+  const lo=Math.max(0,wi-2),hi=Math.min(wordN.length-1,wi+40);
   for(let i=lo;i<=hi;i++){
     let s=0;for(let j=0;j<h.length;j++){const k=i-(h.length-1-j);if(k>=0&&wordN[k]===h[j])s++}
     if(s>score||(s===score&&s>0&&Math.abs(i-wi)<Math.abs(best-wi))){score=s;best=i}
   }
-  if(best<0||score<Math.min(2,h.length))return;
-  wi=best;
-  const el=wordEls[best];target=el.offsetTop-S.rl/100*innerHeight;
+  if(best<0||score<2)return;
+  wi=Math.max(wi,best);
+  // learn your talking pace from the last ~10 seconds of matches
+  const now=heardAt;samples.push({t:now,w:wi});while(samples.length&&now-samples[0].t>10000)samples.shift();
+  const f=samples[0],span=(now-f.t)/1000;
+  if(span>3&&wi>f.w)est+=(Math.min(5,Math.max(1,(wi-f.w)/span))-est)*0.3;
 }
 
 /* ---------- keep screen awake ---------- */
