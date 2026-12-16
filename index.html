@@ -347,19 +347,25 @@ function listen(){
   }
   try{dict.start().catch(err=>{$('mic').style.display='none'})}catch(e){}
 }
+// common words don't count toward a match, so "the", "and", "it's" can't pull the scroll down the page
+const STOP=new Set("a an the and or but so to of in on at for with is it it's its i i'm you your we that this was be are as if just do not no yes my me they them there their what which who how can will would like up out".split(' '));
+let pend=-1,pendN=0;
 function follow(t){
   heardAt=performance.now();
-  // last 3 spoken words; find where at least 2 of them line up in the script, near where you are
-  const h=t.split(/\s+/).map(norm).filter(Boolean).slice(-3);if(h.length<2)return;
+  const h=t.split(/\s+/).map(norm).filter(Boolean).slice(-4);if(h.length<2)return;
   let best=-1,score=0;
-  const lo=Math.max(0,wi-2),hi=Math.min(wordN.length-1,wi+40);
+  // only look a little behind and a short way ahead of where you are
+  const lo=Math.max(0,wi-2),hi=Math.min(wordN.length-1,wi+20);
   for(let i=lo;i<=hi;i++){
-    let s=0;for(let j=0;j<h.length;j++){const k=i-(h.length-1-j);if(k>=0&&wordN[k]===h[j])s++}
+    let s=0;for(let j=0;j<h.length;j++){const k=i-(h.length-1-j);if(k>=0&&wordN[k]===h[j])s+=STOP.has(h[j])?0.25:1}
     if(s>score||(s===score&&s>0&&Math.abs(i-wi)<Math.abs(best-wi))){score=s;best=i}
   }
-  if(best<0||score<2)return;
+  if(best<0||score<2)return;          // need at least 2 real (non-common) words in a row-ish
+  if(best-wi>6){                       // a bigger jump ahead must be confirmed twice before we trust it
+    if(Math.abs(best-pend)<=3){if(++pendN<2)return}else{pend=best;pendN=1;return}
+  }
+  pend=-1;pendN=0;
   wi=Math.max(wi,best);
-  // learn your talking pace from the last ~10 seconds of matches
   const now=heardAt;samples.push({t:now,w:wi});while(samples.length&&now-samples[0].t>10000)samples.shift();
   const f=samples[0],span=(now-f.t)/1000;
   if(span>3&&wi>f.w)est+=(Math.min(5,Math.max(1,(wi-f.w)/span))-est)*0.3;
